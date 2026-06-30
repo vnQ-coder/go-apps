@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OMS — The Layers</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand"><span class="dot"></span> OMS <small>architecture</small></div>
+    <nav>
+      <div class="group">Guides</div>
+      <a href="index.html">Overview</a>
+      <a href="request-lifecycle.html">Request lifecycle</a>
+      <a href="layers.html" class="active">The layers</a>
+      <a href="modular-monolith.html">Modular monolith</a>
+      <div class="group">On this page</div>
+      <a href="#direction">Dependency direction</a>
+      <a href="#entry">Entrypoint (cmd)</a>
+      <a href="#transport">Transport (httpapi)</a>
+      <a href="#app">Orchestration (app)</a>
+      <a href="#domain">Domain entity</a>
+      <a href="#service">Domain service</a>
+      <a href="#repo">Repository</a>
+      <a href="#platform">Platform</a>
+      <a href="#tree">The package tree</a>
+    </nav>
+  </aside>
+
+  <main class="content">
+    <div class="content-inner">
+      <span class="eyebrow">Guide</span>
+      <h1>The layers, one by one</h1>
+      <p class="lede">The OMS uses a hexagonal (“ports &amp; adapters”) layering. Each layer has exactly one responsibility, depends only inward, and talks to its neighbours through interfaces. Here is what each one does and why it exists.</p>
+
+      <h2 id="direction">The golden rule: dependencies point inward</h2>
+      <p>Picture concentric rings. The <strong>domain</strong> is the centre and imports nothing. Around it, <strong>services</strong>. At the edges, the <strong>adapters</strong> — HTTP on one side, SQL on the other. An outer ring may depend on an inner ring, never the reverse.</p>
+      <div class="diagram">
+        <svg viewBox="0 0 520 320" xmlns="http://www.w3.org/2000/svg" font-family="ui-monospace, monospace" font-size="12.5">
+          <ellipse cx="260" cy="160" rx="250" ry="150" fill="#f6f8fa" stroke="#e3e8ee"/>
+          <ellipse cx="260" cy="160" rx="190" ry="115" fill="#ffffff" stroke="#e3e8ee"/>
+          <ellipse cx="260" cy="160" rx="120" ry="74" fill="#eafaff" stroke="#00add8"/>
+          <ellipse cx="260" cy="160" rx="60" ry="38" fill="#d8f3ff" stroke="#007d9c"/>
+          <text x="260" y="158" text-anchor="middle" font-weight="700" fill="#007d9c">entity</text>
+          <text x="260" y="174" text-anchor="middle" font-size="10" fill="#5b6770">rules</text>
+          <text x="260" y="112" text-anchor="middle" fill="#007d9c" font-weight="700">service</text>
+          <text x="260" y="62" text-anchor="middle" fill="#5b6770" font-weight="700">app (orchestration)</text>
+          <text x="110" y="160" text-anchor="middle" fill="#5b6770">httpapi</text>
+          <text x="410" y="160" text-anchor="middle" fill="#5b6770">postgresrepo</text>
+          <text x="260" y="290" text-anchor="middle" fill="#5b6770">cmd (wires it all)</text>
+          <line x1="150" y1="160" x2="205" y2="160" stroke="#00add8" stroke-width="1.5" marker-end="url(#ar)"/>
+          <line x1="370" y1="160" x2="320" y2="160" stroke="#00add8" stroke-width="1.5" marker-end="url(#ar)"/>
+          <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#00add8"/></marker></defs>
+        </svg>
+      </div>
+      <p>Go enforces a large part of this for free: everything lives under <code>internal/</code>, which the compiler forbids any code outside this module from importing. Within the module, the discipline is maintained by <strong>defining interfaces at the consumer</strong> — more on that below.</p>
+
+      <h2 id="entry">① Entrypoint — <code>cmd/oms</code></h2>
+      <p><span class="pill go">composition root</span> The only place that knows every concrete type. It reads config, builds the dependency graph, and starts the server. It contains almost no logic — its job is <em>wiring</em>.</p>
+      <pre><code><span class="tok-cm">// cmd/oms/main.go (abridged)</span>
+pool := postgres.Connect(ctx, cfg.DatabaseURL)        <span class="tok-cm">// infra</span>
+orderSvc := order.NewService(orderpg.New(pool), idgen, now)
+invSvc   := inventory.NewService(invpg.New(pool), now)
+ordering := app.NewOrdering(orderSvc, invSvc, dispatcher, ...) <span class="tok-cm">// compose modules</span>
+srv := &amp;http.Server{ Handler: httpapi.NewRouter(httpapi.Deps{
+    Orders: ordering, Auth: verifier, ... }) }          <span class="tok-cm">// inject downward</span></code></pre>
+      <div class="callout"><span class="t">Why concentrate wiring here?</span> Because dependencies are <em>injected</em> rather than <code>new</code>-ed up inside each layer, every other package can be tested in isolation with fakes. The cost of that flexibility — knowing all the concrete types — is paid in exactly one file.</div>
+
+      <h2 id="transport">② Transport — <code>internal/httpapi</code></h2>
+      <p><span class="pill go">adapter: HTTP ↔ Go</span> Translates HTTP into Go calls and back. It owns the router, the middleware chain, request validation, and the JSON response/error format. It knows nothing about SQL.</p>
+      <table>
+        <tr><th>File</th><th>Responsibility</th></tr>
+        <tr><td><code>api.go</code></td><td><code>NewRouter</code> + <code>Deps</code>: registers routes, assembles the middleware chain.</td></tr>
+        <tr><td><code>middleware.go</code></td><td>recover, requestID, logging, rate limit, timeout.</td></tr>
+        <tr><td><code>auth.go</code></td><td>API-key authentication + scope authorization.</td></tr>
+        <tr><td><code>orders.go</code></td><td>the order handlers + domain-error→HTTP-status mapping.</td></tr>
+        <tr><td><code>response.go</code></td><td><code>writeJSON</code> / <code>writeError</code> — the one true response shape.</td></tr>
+      </table>
+      <p>The handlers depend on <strong>narrow interfaces</strong>, declared right here in the consumer:</p>
+      <pre><code><span class="tok-cm">// internal/httpapi/api.go — the HTTP layer states EXACTLY what it needs.</span>
+<span class="tok-kw">type</span> OrderService <span class="tok-kw">interface</span> {
+    PlaceOrder(ctx, in order.PlaceOrderInput) (*order.Order, error)
+    GetOrder(ctx, id string) (*order.Order, error)
+    CancelOrder(ctx, id string) (*order.Order, error)
+    ListOrders(ctx, p order.ListParams) (order.ListResult, error)
+}</code></pre>
+      <p>The real implementation (<code>app.Ordering</code>) satisfies this <em>structurally</em> — it never imports <code>httpapi</code>. The transport depends on a behavior contract it owns, not on a concrete type. Swap in a fake in a test, and the handlers don’t notice.</p>
+
+      <h2 id="app">③ Orchestration — <code>internal/app</code></h2>
+      <p><span class="pill go">use-cases</span> The only layer allowed to coordinate <em>multiple</em> modules. A single business action — “place an order” — touches order, inventory, and notification. That cross-module choreography lives here and nowhere else, so the modules themselves stay independent.</p>
+      <pre><code><span class="tok-cm">// internal/app/ordering.go — narrow interfaces onto each module it uses.</span>
+<span class="tok-kw">type</span> orderService <span class="tok-kw">interface</span> { PlaceOrder(...); FailOrder(...); ... }
+<span class="tok-kw">type</span> inventoryService <span class="tok-kw">interface</span> { Reserve(...); Release(...) }
+<span class="tok-kw">type</span> notifier <span class="tok-kw">interface</span> { Enqueue(...) }
+
+<span class="tok-kw">type</span> Ordering <span class="tok-kw">struct</span> { orders orderService; inventory inventoryService; notifier notifier; ... }</code></pre>
+      <p>This is the seam where a future split into microservices would happen: each interface could become a network call instead of an in-process one, and the orchestration logic wouldn’t change shape.</p>
+
+      <h2 id="domain">④ Domain entity — e.g. <code>internal/order</code></h2>
+      <p><span class="pill go">the centre</span> Pure business types and rules. Zero infrastructure imports — no HTTP, no SQL, no JSON-for-the-wire concerns beyond struct tags. This is where correctness lives.</p>
+      <pre><code><span class="tok-cm">// internal/order/order.go — invariants enforced in the constructor.</span>
+<span class="tok-kw">func</span> <span class="tok-fn">New</span>(id, customerID string, items []Item, now time.Time) (*Order, error) {
+    <span class="tok-kw">if</span> customerID == <span class="tok-str">""</span> { <span class="tok-kw">return</span> <span class="tok-kw">nil</span>, ErrEmptyCustomer }
+    <span class="tok-kw">if</span> <span class="tok-fn">len</span>(items) == 0 { <span class="tok-kw">return</span> <span class="tok-kw">nil</span>, ErrNoItems }
+    <span class="tok-kw">var</span> total int64
+    <span class="tok-kw">for</span> _, it := <span class="tok-kw">range</span> items {
+        <span class="tok-kw">if</span> it.Quantity &lt;= 0 { <span class="tok-kw">return</span> <span class="tok-kw">nil</span>, ErrInvalidQuantity }
+        total += it.LineTotalCents()          <span class="tok-cm">// money is int64 CENTS, never float</span>
+    }
+    <span class="tok-kw">return</span> &amp;Order{ID: id, Status: StatusPending, TotalCents: total, ...}, <span class="tok-kw">nil</span>
+}</code></pre>
+      <p>The entity also owns its <strong>state machine</strong> — which status transitions are legal (<code>pending → paid → fulfilled</code>, etc.) — so an invalid transition is impossible to express, not just discouraged.</p>
+
+      <h2 id="service">⑤ Domain service — e.g. <code>internal/order/service.go</code></h2>
+      <p><span class="pill go">application logic for one module</span> Validates requests, orchestrates the entity and its repository, runs the use case for <em>its own</em> domain. It defines the repository interface it needs:</p>
+      <pre><code><span class="tok-cm">// The service OWNS the abstraction; postgresrepo CONFORMS to it.</span>
+<span class="tok-kw">type</span> Repository <span class="tok-kw">interface</span> {
+    Create(ctx, *Order) error
+    GetByID(ctx, id string) (*Order, error)
+    UpdateStatus(ctx, id string, from, to Status, at time.Time) error
+    List(ctx, p ListParams) ([]*Order, error)
+    Count(ctx, status Status) (int, error)
+}</code></pre>
+      <p>The clock and id generator are <strong>injected</strong> (<code>func() time.Time</code>, <code>func() string</code>) so tests are deterministic — no real time, no randomness.</p>
+
+      <h2 id="repo">⑥ Repository — e.g. <code>internal/order/postgresrepo</code></h2>
+      <p><span class="pill go">adapter: Go ↔ SQL</span> The only place that imports <code>pgx</code>. It implements the service’s <code>Repository</code> interface, translating domain objects to parameterized SQL and back, and mapping driver errors (e.g. <code>pgx.ErrNoRows</code>) to <em>domain</em> sentinels (<code>order.ErrNotFound</code>) so callers never see <code>pgx</code> types.</p>
+      <div class="callout"><span class="t">Why a separate package from the entity?</span> So the domain stays SQL-free. <code>internal/order</code> imports nothing infrastructural; <code>internal/order/postgresrepo</code> imports <code>pgx</code> and <code>internal/order</code>. The arrow points inward, always.</div>
+
+      <h2 id="platform">⑦ Platform — <code>internal/platform</code>, <code>internal/observability</code></h2>
+      <p><span class="pill go">shared infrastructure</span> Cross-cutting plumbing with no business meaning: the connection pool + migrator (<code>platform/postgres</code>), and Prometheus metrics (<code>observability</code>). Repositories and <code>main</code> use these; the domain never does.</p>
+
+      <h2 id="tree">The package tree, annotated</h2>
+      <pre><code>apps/api/
+├── cmd/oms/main.go        <span class="tok-cm">① composition root — wires &amp; starts</span>
+├── internal/
+│   ├── httpapi/           <span class="tok-cm">② transport: router, middleware, handlers, JSON</span>
+│   ├── auth/              <span class="tok-cm">   API-key verifier (used by httpapi)</span>
+│   ├── app/               <span class="tok-cm">③ orchestration: the place-order saga</span>
+│   ├── order/             <span class="tok-cm">④⑤ ORDER entity + service + Repository interface</span>
+│   │   └── postgresrepo/  <span class="tok-cm">⑥ pgx adapter (imports order, never reverse)</span>
+│   ├── inventory/         <span class="tok-cm">   pessimistic locking (SELECT … FOR UPDATE)</span>
+│   ├── payment/           <span class="tok-cm">   idempotency keys + HMAC webhooks</span>
+│   ├── notification/      <span class="tok-cm">   outbox + worker pool</span>
+│   ├── observability/     <span class="tok-cm">⑦ Prometheus metrics</span>
+│   └── platform/postgres/ <span class="tok-cm">⑦ pool + migrator</span>
+└── migrations/            <span class="tok-cm">   ordered .sql files</span></code></pre>
+      <p>Every module follows the identical shape: <code>entity.go</code> + <code>service.go</code> + a <code>postgresrepo/</code> adapter. Learn one module and you’ve learned them all.</p>
+
+      <div class="footer">
+        <span>← <a href="request-lifecycle.html">Request lifecycle</a></span>
+        <span>Next: <a href="modular-monolith.html">Modular monolith →</a></span>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

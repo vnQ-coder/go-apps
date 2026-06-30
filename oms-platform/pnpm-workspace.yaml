@@ -1,0 +1,6 @@
+# pnpm workspace definition. Every package.json under these globs is a member
+# of the monorepo; shared dependencies are hoisted and internal packages are
+# linked with `workspace:*`.
+packages:
+  - "apps/*"
+  - "packages/*"

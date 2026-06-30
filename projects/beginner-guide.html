@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Go Backend — Beginner's Guide to Folder Structure & Request Lifecycle</title>
+<style>
+  :root{
+    --go:#00add8; --go-dark:#007d9c; --ink:#1c2530; --muted:#5b6b7b;
+    --bg:#f7f9fb; --surface:#fff; --border:#e4e9ee; --code:#0d1117; --codefg:#e6edf3;
+    --green:#1a7f37; --amber:#9a6700; --pink:#d6336c; --radius:12px;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:var(--sans);color:var(--ink);background:var(--bg);line-height:1.7;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:880px;margin:0 auto;padding:48px 24px 120px}
+  header.hero{text-align:center;padding:24px 0 8px}
+  .hero .badge{display:inline-block;background:#eafaff;color:var(--go-dark);font-weight:700;font-size:13px;letter-spacing:.06em;text-transform:uppercase;padding:5px 12px;border-radius:999px}
+  h1{font-size:38px;line-height:1.15;letter-spacing:-.02em;margin:14px 0 8px}
+  .sub{font-size:19px;color:var(--muted);max-width:640px;margin:0 auto}
+  h2{font-size:26px;margin:52px 0 10px;padding-top:18px;border-top:2px solid var(--border)}
+  h3{font-size:19px;margin:26px 0 6px}
+  p{margin:12px 0}
+  a{color:var(--go-dark)}
+  code{font-family:var(--mono);font-size:.88em;background:#eef2f6;padding:2px 6px;border-radius:5px;color:#243b53}
+  pre{background:var(--code);color:var(--codefg);padding:18px 20px;border-radius:var(--radius);overflow-x:auto;font-family:var(--mono);font-size:13.5px;line-height:1.6}
+  pre code{background:none;padding:0;color:inherit}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:20px 24px;margin:18px 0}
+  .analogy{border-left:5px solid var(--go);background:#eafaff;border-radius:0 10px 10px 0;padding:14px 18px;margin:18px 0}
+  .analogy b{color:var(--go-dark)}
+  .tip{border-left:5px solid var(--green);background:#eafbf0;border-radius:0 10px 10px 0;padding:14px 18px;margin:18px 0}
+  .warn{border-left:5px solid var(--amber);background:#fff8e6;border-radius:0 10px 10px 0;padding:14px 18px;margin:18px 0}
+  table{width:100%;border-collapse:collapse;margin:16px 0;font-size:14.5px}
+  th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--border);vertical-align:top}
+  th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+  td code{font-size:.85em}
+  .pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700}
+  .pill.use{background:#dafbe1;color:var(--green)} .pill.skip{background:#ffe9ec;color:var(--pink)} .pill.opt{background:#fff1cc;color:var(--amber)}
+  .steps{counter-reset:s;list-style:none;padding:0;margin:20px 0}
+  .steps li{counter-increment:s;position:relative;padding:2px 0 20px 60px;min-height:44px}
+  .steps li::before{content:counter(s);position:absolute;left:0;top:0;width:40px;height:40px;border-radius:50%;background:var(--go);color:#fff;font-weight:800;display:grid;place-items:center;font-size:17px}
+  .steps li:not(:last-child)::after{content:"";position:absolute;left:19px;top:42px;bottom:-2px;width:2px;background:var(--border)}
+  .steps h4{margin:7px 0 3px;font-size:16.5px}
+  .steps p{margin:2px 0;color:var(--muted)}
+  .toc{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px 22px;margin:26px 0}
+  .toc a{display:inline-block;margin:4px 14px 4px 0;font-weight:600;font-size:14px;text-decoration:none}
+  .tree{font-family:var(--mono);font-size:13px;line-height:1.7;white-space:pre;color:#243b53}
+  .tree b{color:var(--go-dark)} .tree i{color:var(--muted);font-style:normal}
+  .foot{margin-top:60px;color:var(--muted);font-size:14px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <span class="badge">Go · beginner friendly</span>
+    <h1>How a real Go backend is organized</h1>
+    <p class="sub">Plain-English guide to the folder structure that FAANG-style teams use, and how a web request travels through it — using your own projects as the example.</p>
+  </header>
+
+  <nav class="toc">
+    <strong>Jump to:</strong><br>
+    <a href="#why">Why folders matter</a>
+    <a href="#layout">The standard layout</a>
+    <a href="#pkgapi">internal vs pkg vs api</a>
+    <a href="#ours">Your projects, explained</a>
+    <a href="#lifecycle">Request lifecycle</a>
+    <a href="#env">The .env file</a>
+    <a href="#rules">Rules of thumb</a>
+  </nav>
+
+  <h2 id="why">First: why do we split code into folders?</h2>
+  <p>When you start, putting everything in one <code>main.go</code> feels easy. But real apps grow to thousands of lines, and many people work on them. Good folders do three things:</p>
+  <ul>
+    <li><b>Find things fast</b> — you know exactly where the database code, the web code, and the business rules live.</li>
+    <li><b>Change safely</b> — you can swap the database without touching the web layer, because they're separated.</li>
+    <li><b>Test easily</b> — small, focused pieces are simple to test on their own.</li>
+  </ul>
+  <div class="analogy"><b>Analogy — a restaurant kitchen.</b> The waiter (takes orders), the chef (cooks/business rules), and the pantry (storage) are different stations. The waiter never reaches into the pantry directly — they ask the chef. That separation is exactly how we lay out a backend.</div>
+
+  <h2 id="layout">The standard "FAANG-level" Go layout</h2>
+  <p>This is the widely-used layout (the <i>golang-standards/project-layout</i> convention). You won't use every folder in every project — you add a folder only when you actually need it.</p>
+  <table>
+    <tr><th>Folder</th><th>In plain words</th><th>Use it?</th></tr>
+    <tr><td><code>cmd/</code></td><td>The <b>entry points</b>. Each subfolder is one runnable program (e.g. <code>cmd/todoapi/main.go</code>). Think: the "on" button. Keep it tiny — it just wires everything together and starts the server.</td><td><span class="pill use">always</span></td></tr>
+    <tr><td><code>internal/</code></td><td>Your <b>private app code</b> — business rules, web handlers, database code. The Go compiler <b>forbids</b> other projects from importing anything in here. This is where 90% of your code lives.</td><td><span class="pill use">always</span></td></tr>
+    <tr><td><code>pkg/</code></td><td>Code you <b>want other projects to import</b> (a public library). Like publishing a reusable tool.</td><td><span class="pill skip">rarely</span></td></tr>
+    <tr><td><code>api/</code></td><td>Your API <b>contract</b> — OpenAPI/Swagger or Protobuf files. Not Go code; it's the documented promise of what your endpoints look like.</td><td><span class="pill opt">when useful</span></td></tr>
+    <tr><td><code>migrations/</code></td><td>SQL files that build/change your database tables, in order (<code>0001_init.sql</code>…).</td><td><span class="pill opt">SQL apps</span></td></tr>
+    <tr><td><code>configs/</code></td><td>Sample config files, like <code>.env.example</code>.</td><td><span class="pill opt">often</span></td></tr>
+    <tr><td><code>docs/</code></td><td>Documentation — diagrams, guides (like this one!).</td><td><span class="pill opt">often</span></td></tr>
+    <tr><td><code>test/</code> / <code>scripts/</code> / <code>deployments/</code></td><td>Extra test data, helper scripts, Docker/Kubernetes files.</td><td><span class="pill opt">bigger apps</span></td></tr>
+  </table>
+
+  <h2 id="pkgapi">"I saw <code>pkg/</code> and <code>api/</code> online — why don't we have them?"</h2>
+  <p>Great catch. Here's the honest senior-engineer answer.</p>
+
+  <h3><code>internal/</code> vs <code>pkg/</code> — the key difference</h3>
+  <div class="card">
+    <p><b><code>internal/</code> = private.</b> The Go compiler physically <b>blocks</b> any code outside your project from importing it. It's a locked door.</p>
+    <p><b><code>pkg/</code> = public.</b> You put code here only when you <b>want</b> strangers (other repos) to import it as a library.</p>
+    <p>Our projects are <b>applications</b>, not libraries — nobody imports our order logic into their app. So <code>internal/</code> is the correct choice, and an empty <code>pkg/</code> would just be clutter. Many Go experts (including inside Google) recommend <b>not</b> adding <code>pkg/</code> unless you truly publish a library.</p>
+  </div>
+  <div class="tip"><b>Memory trick:</b> <code>internal</code> = "staff only" 🔒 · <code>pkg</code> = "shop, open to the public" 🛒. We're building the restaurant, not selling kitchen tools — so everything is staff-only.</div>
+
+  <h3><code>api/</code> — worth adding</h3>
+  <p>The <code>api/</code> folder holds your API <b>contract</b> in a standard format (OpenAPI/Swagger). It's a single file that describes every endpoint, its inputs, and its outputs — so front-end devs and other teams know exactly how to call your service without reading your Go code. <b>I've added one</b> to the Todo API: <code>todo-api/api/openapi.yaml</code>. Open it in <a href="https://editor.swagger.io" target="_blank" rel="noopener">editor.swagger.io</a> to see a live, clickable API doc.</p>
+
+  <h2 id="ours">Your projects, mapped to the layout</h2>
+  <p>Here's the Todo API. Every other project (auth, job-queue) follows the same shape — learn one, you've learned them all.</p>
+  <div class="card">
+<div class="tree"><b>todo-api/</b>
+├── <b>cmd/</b>todoapi/main.go      <i># the ON button: wire everything, start the server</i>
+├── <b>internal/</b>               <i># private app code (the locked door)</i>
+│   ├── <b>config/</b>             <i># read settings from the environment</i>
+│   ├── <b>todo/</b>               <i># THE BUSINESS: what a Todo is + the rules</i>
+│   │   ├── todo.go           <i>#   the Todo itself + validation + state machine</i>
+│   │   ├── service.go        <i>#   the use-cases (create, complete, …)</i>
+│   │   └── <b>mongorepo/</b>       <i>#   how a Todo is saved in MongoDB</i>
+│   └── <b>httpapi/</b>            <i># THE WEB: turns HTTP requests into Go calls</i>
+│       ├── api.go            <i>#   the router: which URL → which handler</i>
+│       ├── middleware.go     <i>#   shared steps (logging, recover from crashes)</i>
+│       └── todos.go          <i>#   the handlers for each endpoint</i>
+├── <b>api/</b>openapi.yaml         <i># the API contract (NEW)</i>
+├── <b>migrations/</b>             <i># (Postgres projects) SQL to build tables</i>
+├── .env.example             <i># sample settings (NEW)</i>
+├── Makefile                 <i># shortcuts: make run / test / build</i>
+└── go.mod                   <i># the project's name + its dependencies</i></div>
+  </div>
+  <div class="analogy"><b>The three layers, restaurant style:</b> <code>httpapi</code> = the <b>waiter</b> (talks to customers), <code>todo</code> service = the <b>chef</b> (the actual cooking/rules), <code>mongorepo</code> = the <b>pantry</b> (storage). The golden rule: arrows point <b>inward</b> — the waiter and the pantry both depend on the chef's recipes, never the other way around. The chef (business rules) doesn't know or care whether food is stored in a fridge or a freezer.</div>
+
+  <h2 id="lifecycle">How a request travels through it</h2>
+  <p>Let's follow one request — a user creating a todo — from the moment it arrives to the answer it gets back. Imagine <code>POST /todos</code> with a JSON body.</p>
+  <ol class="steps">
+    <li><h4>The request arrives at the server</h4><p>Go's built-in web server accepts the connection and hands the request to your <b>router</b> (<code>httpapi/api.go</code>). No framework needed — Go has this built in.</p></li>
+    <li><h4>It passes through middleware</h4><p>Shared steps run first: give the request an ID (for tracing), log it, and set up a safety net that turns any crash into a clean error instead of killing the server. <i>Like security + a greeter at the restaurant door.</i></p></li>
+    <li><h4>The router picks the right handler</h4><p>The router matches <code>POST /todos</code> to the <b>create handler</b> (<code>httpapi/todos.go</code>). A <code>GET /todos/123</code> would go to a different handler.</p></li>
+    <li><h4>The handler reads & checks the input</h4><p>The handler (the <b>waiter</b>) reads the JSON, makes sure it's not garbage, and converts it into a plain Go request. It does <b>no</b> business logic — it just translates HTTP → Go and calls the service.</p></li>
+    <li><h4>The service runs the business rules</h4><p>The <b>service</b> (the chef) builds a valid Todo (checking the rules — title not empty, valid priority), then asks the repository to save it. If the rules fail, it stops here and never touches the database.</p></li>
+    <li><h4>The repository talks to the database</h4><p>The <b>repository</b> (the pantry) turns the Todo into a database command and stores it in MongoDB. It hides all the database details from everyone else.</p></li>
+    <li><h4>The answer travels back out</h4><p>Success flows back: repository → service → handler. The handler writes <code>201 Created</code> and the new todo as JSON. On the way out, the middleware logs how long it took. Done!</p></li>
+  </ol>
+  <div class="tip"><b>The one thread tying it together:</b> a value called the <b>context</b> (<code>ctx</code>) travels the whole journey. If the user disconnects or it takes too long, the context is "cancelled," and that signal flows all the way down to stop the database work instantly — no wasted effort. You'll see <code>ctx</code> as the first argument of almost every function. That's why.</div>
+
+  <h2 id="env">The <code>.env</code> file (and a Go surprise)</h2>
+  <p>A <code>.env</code> file holds your <b>settings and secrets</b> (database address, passwords, keys) so they're <b>not</b> hard-coded in your source. Different machines (your laptop, the server) use different <code>.env</code> values, but the same code.</p>
+  <p>You commit a <code><b>.env.example</b></code> (a template with no real secrets) to show what's needed, and keep the real <code>.env</code> out of git. I've added a <code>.env.example</code> to each project.</p>
+  <div class="warn"><b>Surprise for Node developers:</b> in Node, <code>dotenv</code> auto-loads <code>.env</code> for you. <b>Go does not load <code>.env</code> automatically.</b> You have two easy options:
+  <pre><code><i># Option 1 — let the Makefile load it for you (we wired this up):</i>
+make run
+
+<i># Option 2 — load it yourself into your shell, then run:</i>
+export $(grep -v '^#' .env | xargs)
+go run ./cmd/todoapi</code></pre>
+  This is on purpose: in real production, settings come from the deployment system (Kubernetes, etc.), not a file — so Go keeps it explicit.</div>
+
+  <h2 id="rules">Rules of thumb to remember</h2>
+  <table>
+    <tr><th>When you…</th><th>Do this</th></tr>
+    <tr><td>Start any service</td><td>Make a tiny <code>cmd/&lt;name&gt;/main.go</code> and put real code in <code>internal/</code>.</td></tr>
+    <tr><td>Write business rules</td><td>Put them in the <b>service/domain</b>, never in the web handler or the database code.</td></tr>
+    <tr><td>Need a database</td><td>Hide it behind a <b>repository</b> with an interface, so you can swap or fake it.</td></tr>
+    <tr><td>Wonder about <code>pkg/</code></td><td>Skip it unless other repos will import your code as a library.</td></tr>
+    <tr><td>Want to document the API</td><td>Add <code>api/openapi.yaml</code>.</td></tr>
+    <tr><td>Have settings/secrets</td><td>Read them from the environment; commit a <code>.env.example</code>, not the real <code>.env</code>.</td></tr>
+    <tr><td>See <code>ctx</code> everywhere</td><td>It's the cancellation/timeout signal — pass it down as the first argument, always.</td></tr>
+  </table>
+
+  <p class="foot">You now understand the structure of a professional Go backend. Open the three projects in <code>go-apps/projects/</code> and trace one request through each — it's the same shape every time.</p>
+</div>
+</body>
+</html>

@@ -1,0 +1,6 @@
+// Go workspace: lets Go tooling resolve every module in the monorepo at once,
+// so `go build ./...` / `go test ./...` work from the repo root and a future
+// shared Go module under packages/ would be picked up automatically.
+go 1.26.4
+
+use ./apps/api

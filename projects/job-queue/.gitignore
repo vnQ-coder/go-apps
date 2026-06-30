@@ -1,0 +1,17 @@
+# Local environment (never commit real secrets — keep .env.example only)
+.env
+.env.*
+!.env.example
+
+# Build artifacts
+/bin/
+
+# Test/coverage
+*.out
+coverage.*
+
+# OS/editor noise
+.DS_Store
+*.swp
+.idea/
+.vscode/

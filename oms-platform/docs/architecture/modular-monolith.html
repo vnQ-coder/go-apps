@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OMS — How the Modular Monolith Works</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand"><span class="dot"></span> OMS <small>architecture</small></div>
+    <nav>
+      <div class="group">Guides</div>
+      <a href="index.html">Overview</a>
+      <a href="request-lifecycle.html">Request lifecycle</a>
+      <a href="layers.html">The layers</a>
+      <a href="modular-monolith.html" class="active">Modular monolith</a>
+      <div class="group">On this page</div>
+      <a href="#what">What it is</a>
+      <a href="#internal">The internal/ wall</a>
+      <a href="#consumer">Interfaces at the consumer</a>
+      <a href="#noimport">Modules don’t import modules</a>
+      <a href="#tx">Boundaries &amp; transactions</a>
+      <a href="#split">Splitting into services</a>
+      <a href="#checklist">Is it really modular?</a>
+    </nav>
+  </aside>
+
+  <main class="content">
+    <div class="content-inner">
+      <span class="eyebrow">Guide</span>
+      <h1>How the modular monolith actually works</h1>
+      <p class="lede">“Modular monolith” is easy to say and easy to fake. This page shows the concrete mechanisms — compiler walls, interface placement, and the orchestration seam — that make the OMS genuinely modular rather than a big ball of mud that merely <em>looks</em> organized.</p>
+
+      <h2 id="what">What a modular monolith is (and isn’t)</h2>
+      <p>It is <strong>one deployable binary</strong> containing several <strong>independent modules</strong> with enforced boundaries — the operational simplicity of a monolith with much of the internal discipline of microservices. It is <em>not</em> just “a monolith with folders.” Folders are organization; boundaries are <em>enforcement</em>.</p>
+      <div class="diagram">
+        <svg viewBox="0 0 700 230" xmlns="http://www.w3.org/2000/svg" font-family="ui-monospace, monospace" font-size="12.5">
+          <rect x="10" y="10" width="680" height="210" rx="12" fill="#f6f8fa" stroke="#e3e8ee"/>
+          <text x="28" y="34" fill="#5b6770" font-weight="700" font-size="11">ONE BINARY · ONE DATABASE · ONE DEPLOY</text>
+          <rect x="40" y="120" width="620" height="44" rx="8" fill="#eafaff" stroke="#00add8"/>
+          <text x="350" y="147" text-anchor="middle" fill="#007d9c" font-weight="700">app — orchestration (the ONLY cross-module path)</text>
+          <g>
+            <rect x="40" y="56" width="140" height="50" rx="8" fill="#fff" stroke="#e3e8ee"/><text x="110" y="86" text-anchor="middle" font-weight="700">order</text>
+            <rect x="200" y="56" width="140" height="50" rx="8" fill="#fff" stroke="#e3e8ee"/><text x="270" y="86" text-anchor="middle" font-weight="700">inventory</text>
+            <rect x="360" y="56" width="140" height="50" rx="8" fill="#fff" stroke="#e3e8ee"/><text x="430" y="86" text-anchor="middle" font-weight="700">payment</text>
+            <rect x="520" y="56" width="140" height="50" rx="8" fill="#fff" stroke="#e3e8ee"/><text x="590" y="86" text-anchor="middle" font-weight="700">notification</text>
+          </g>
+          <g stroke="#cf222e" stroke-width="1.5" stroke-dasharray="4 3">
+            <line x1="180" y1="81" x2="200" y2="81"/><line x1="340" y1="81" x2="360" y2="81"/><line x1="500" y1="81" x2="520" y2="81"/>
+          </g>
+          <text x="350" y="206" text-anchor="middle" fill="#cf222e" font-size="11">modules never call each other directly (dashed = forbidden) — they meet only in app</text>
+          <g stroke="#00add8" stroke-width="1.5">
+            <line x1="110" y1="106" x2="150" y2="120" marker-end="url(#m)"/>
+            <line x1="270" y1="106" x2="290" y2="120" marker-end="url(#m)"/>
+            <line x1="430" y1="106" x2="410" y2="120" marker-end="url(#m)"/>
+            <line x1="590" y1="106" x2="550" y2="120" marker-end="url(#m)"/>
+          </g>
+          <defs><marker id="m" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#00add8"/></marker></defs>
+        </svg>
+      </div>
+
+      <h2 id="internal">Mechanism 1 — the <code>internal/</code> compiler wall</h2>
+      <p>Every package lives under <code>apps/api/internal/</code>. Go gives <code>internal/</code> a special meaning: <strong>no code outside the module rooted at its parent may import it</strong>. This is enforced by the compiler, not a linter or a convention.</p>
+      <pre><code><span class="tok-cm">// Anything OUTSIDE apps/api importing this fails to COMPILE:</span>
+import <span class="tok-str">"github.com/muhammadjamil/oms/internal/order"</span>
+<span class="tok-cm">// → use of internal package not allowed</span></code></pre>
+      <p>So the entire surface area of the service is private by default. The only public thing is the HTTP API. Nobody can reach in and couple to your <code>order</code> internals from another repo or service.</p>
+
+      <h2 id="consumer">Mechanism 2 — interfaces defined at the consumer</h2>
+      <p>This is the keystone, and it’s the opposite of how many codebases do it. The <em>consumer</em> declares the interface it needs; the <em>provider</em> satisfies it without knowing the interface exists (Go’s structural typing).</p>
+      <pre><code><span class="tok-cm">// internal/order/service.go — the SERVICE declares what storage it needs.</span>
+<span class="tok-kw">type</span> Repository <span class="tok-kw">interface</span> {
+    Create(ctx, *Order) error
+    GetByID(ctx, id string) (*Order, error)
+}
+
+<span class="tok-cm">// internal/order/postgresrepo/repo.go — the adapter just HAS these methods.</span>
+<span class="tok-kw">func</span> (r *Repo) <span class="tok-fn">Create</span>(ctx, o *order.Order) error { ... } <span class="tok-cm">// satisfies it structurally</span>
+<span class="tok-cm">// postgresrepo imports order. order does NOT import postgresrepo.</span></code></pre>
+      <table>
+        <tr><th>Consequence</th><th>Why it matters</th></tr>
+        <tr><td>Dependency arrow points inward</td><td>The infrastructure adapter depends on the domain, never the reverse — the domain stays pure.</td></tr>
+        <tr><td>Tests need no database</td><td>A 20-line in-memory fake satisfies the same interface; the service is tested at microsecond speed.</td></tr>
+        <tr><td>Storage is swappable</td><td>Replace Postgres with anything that implements <code>Repository</code> — the service is untouched.</td></tr>
+        <tr><td>Interfaces stay small</td><td>Each consumer declares only the methods <em>it</em> uses, so interfaces are minimal and honest.</td></tr>
+      </table>
+
+      <h2 id="noimport">Mechanism 3 — modules never import sibling modules</h2>
+      <p>The hard rule that makes it “modular”: <code>order</code> does not import <code>inventory</code>; <code>payment</code> does not import <code>order</code>. If two modules need to cooperate, that cooperation lives in <code>app</code>. You can verify the rule mechanically:</p>
+      <pre><code>$ grep -r <span class="tok-str">"internal/inventory"</span> internal/order/   <span class="tok-cm"># → no matches</span>
+$ grep -r <span class="tok-str">"internal/order"</span>     internal/payment/  <span class="tok-cm"># → no matches</span></code></pre>
+      <p>The <code>app</code> package depends on each module (through narrow interfaces), but the modules depend only on themselves. That’s the difference between a star (modular) and a web (mud).</p>
+      <div class="callout"><span class="t">Enforcing it forever</span> A future CI step (hardening milestone M7) adds an import-boundary linter (<code>depguard</code>) so a sibling-import is a build failure, not just a code-review catch. Discipline that isn’t automated decays.</div>
+
+      <h2 id="tx">Where boundaries meet data: the transaction question</h2>
+      <p>Module independence creates one honest tension. Placing an order spans three modules, so today the orchestrator does three separate writes — a <strong>saga</strong> with a compensating <code>FailOrder</code> if reservation fails:</p>
+      <pre><code><span class="tok-cm">// internal/app/ordering.go — three modules, three transactions (today).</span>
+o := orders.PlaceOrder(...)     <span class="tok-cm">// tx 1: commit order</span>
+<span class="tok-kw">if</span> inventory.Reserve(...) fails {
+    orders.FailOrder(o.ID)      <span class="tok-cm">// compensate</span>
+}
+notifier.Enqueue(...)           <span class="tok-cm">// tx 3</span></code></pre>
+      <div class="callout warn"><span class="t">The pragmatic truth</span> Because this is a <strong>single database</strong>, the production-grade answer is to run all three writes in <em>one</em> transaction — then there is nothing to compensate, and a crash can’t leave a half-placed order. The saga belongs to a world where these modules are <em>separate services with separate databases</em>. The OMS keeps the saga as a teaching artifact and as a forward-compatible shape, but milestone <strong>M3</strong> of the hardening plan collapses it into a single transaction. Modularity should never cost you atomicity you could otherwise have.</div>
+
+      <h2 id="split">The payoff: splitting into microservices later</h2>
+      <p>Because modules already talk only through interfaces in <code>app</code>, extracting one into its own service is a <em>mechanical</em> change, not a redesign. To carve out <code>inventory</code>:</p>
+      <ol class="steps">
+        <li><h4>Keep the interface, change the implementation</h4>The <code>inventoryService</code> interface in <code>app</code> stays. Behind it, swap the in-process call for an HTTP/gRPC client to a new inventory service.</li>
+        <li><h4>Give it its own database</h4>The <code>inventory</code> tables move to the new service’s DB. Now the cross-module write genuinely <em>is</em> distributed.</li>
+        <li><h4>Now the saga earns its keep</h4>The compensation logic that was “teaching weight” in the monolith becomes load-bearing — there’s no shared transaction anymore.</li>
+      </ol>
+      <p>You split <em>when the boundary has proven itself</em> (independent scaling, separate ownership, different reliability needs) — not on day one when you’re still guessing where the seams are. The modular monolith lets you defer that decision without paying for it in coupling.</p>
+
+      <h2 id="checklist">Is it <em>really</em> modular? A quick audit</h2>
+      <table>
+        <tr><th>Test</th><th>OMS</th></tr>
+        <tr><td>Does the domain import HTTP or SQL?</td><td><span class="pill green">no</span> — <code>order</code>, <code>inventory</code>… import neither</td></tr>
+        <tr><td>Do modules import each other?</td><td><span class="pill green">no</span> — only <code>app</code> bridges them</td></tr>
+        <tr><td>Are repository interfaces owned by the consumer?</td><td><span class="pill green">yes</span> — declared in each service</td></tr>
+        <tr><td>Can each module be tested without a DB?</td><td><span class="pill green">yes</span> — in-memory fakes satisfy the interfaces</td></tr>
+        <tr><td>Is the boundary compiler-/CI-enforced, not just hoped for?</td><td><span class="pill amber">partly</span> — <code>internal/</code> today; import-linter in M7</td></tr>
+        <tr><td>Is one business invariant one transaction?</td><td><span class="pill amber">M3</span> — collapsing the place-order saga into one tx</td></tr>
+      </table>
+      <p>Four solid yeses and two tracked improvements. That’s an honest modular monolith: not perfect, but with boundaries that are <em>real</em> and a clear path to make the last two enforced rather than intended.</p>
+
+      <div class="footer">
+        <span>← <a href="layers.html">The layers</a></span>
+        <span><a href="index.html">Back to overview</a></span>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

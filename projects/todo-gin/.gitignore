@@ -1,0 +1,9 @@
+# Build output
+/bin/
+/todogin
+
+# Local env (never commit real secrets; commit .env.example instead)
+.env
+
+# OS / editor cruft
+.DS_Store

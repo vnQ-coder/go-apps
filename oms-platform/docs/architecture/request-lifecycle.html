@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OMS — Request Lifecycle in Go</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand"><span class="dot"></span> OMS <small>architecture</small></div>
+    <nav>
+      <div class="group">Guides</div>
+      <a href="index.html">Overview</a>
+      <a href="request-lifecycle.html" class="active">Request lifecycle</a>
+      <a href="layers.html">The layers</a>
+      <a href="modular-monolith.html">Modular monolith</a>
+      <div class="group">On this page</div>
+      <a href="#net">1 · net/http accepts</a>
+      <a href="#chain">2 · The middleware chain</a>
+      <a href="#mux">3 · Routing</a>
+      <a href="#handler">4 · The handler</a>
+      <a href="#app">5 · Orchestration</a>
+      <a href="#service">6 · Domain service</a>
+      <a href="#repo">7 · Repository + pgx</a>
+      <a href="#back">8 · The way back</a>
+      <a href="#context">The context thread</a>
+    </nav>
+  </aside>
+
+  <main class="content">
+    <div class="content-inner">
+      <span class="eyebrow">Guide</span>
+      <h1>The lifecycle of a request</h1>
+      <p class="lede">Follow one <code>POST /orders</code> request from the TCP socket to PostgreSQL and back, touching every layer of the Go server on the way. This is the mental model that makes the whole codebase legible.</p>
+
+      <div class="callout">
+        <span class="t">The request we’re tracing</span>
+        A client places an order:
+        <pre><code>POST /orders  Authorization: Bearer &lt;api-key&gt;
+{"customer_id":"cust-1","items":[{"sku":"BOOK-1","quantity":2,"unit_price_cents":1500}]}</code></pre>
+      </div>
+
+      <h2>The whole journey at a glance</h2>
+      <div class="diagram">
+        <svg viewBox="0 0 740 470" xmlns="http://www.w3.org/2000/svg" font-family="ui-monospace, monospace" font-size="12.5">
+          <defs>
+            <marker id="a" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#00add8"/></marker>
+            <marker id="b" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#1a7f37"/></marker>
+          </defs>
+          <!-- lanes -->
+          <g fill="#5b6770" font-size="11" font-weight="700">
+            <text x="14" y="40">socket</text>
+            <text x="14" y="92">recover</text>
+            <text x="14" y="124">requestID</text>
+            <text x="14" y="156">authenticate</text>
+            <text x="14" y="188">authorize</text>
+            <text x="14" y="220">logging</text>
+            <text x="14" y="252">rateLimit</text>
+            <text x="14" y="284">timeout</text>
+            <text x="14" y="316">metrics</text>
+            <text x="14" y="352">mux + handler</text>
+            <text x="14" y="392">app → service</text>
+            <text x="14" y="432">repo → Postgres</text>
+          </g>
+          <!-- down arrows (request) -->
+          <g stroke="#00add8" stroke-width="2">
+            <line x1="150" y1="30" x2="150" y2="436" marker-end="url(#a)"/>
+          </g>
+          <!-- up arrows (response) -->
+          <g stroke="#1a7f37" stroke-width="2" stroke-dasharray="4 3">
+            <line x1="180" y1="440" x2="180" y2="36" marker-end="url(#b)"/>
+          </g>
+          <text x="150" y="20" text-anchor="middle" fill="#00add8" font-weight="700">request ↓</text>
+          <text x="540" y="20" text-anchor="middle" fill="#1a7f37" font-weight="700">↑ response</text>
+          <!-- node dots -->
+          <g fill="#ffffff" stroke="#00add8" stroke-width="2">
+            <circle cx="150" cy="36" r="5"/><circle cx="150" cy="88" r="5"/><circle cx="150" cy="120" r="5"/>
+            <circle cx="150" cy="152" r="5"/><circle cx="150" cy="184" r="5"/><circle cx="150" cy="216" r="5"/>
+            <circle cx="150" cy="248" r="5"/><circle cx="150" cy="280" r="5"/><circle cx="150" cy="312" r="5"/>
+            <circle cx="150" cy="348" r="5"/><circle cx="150" cy="388" r="5"/><circle cx="150" cy="428" r="5"/>
+          </g>
+          <!-- side notes -->
+          <g fill="#5b6770" font-size="11">
+            <text x="210" y="92">catches panics → 500</text>
+            <text x="210" y="124">assign/propagate X-Request-ID</text>
+            <text x="210" y="156">verify API key → 401</text>
+            <text x="210" y="188">scope check (write?) → 403</text>
+            <text x="210" y="220">start timer</text>
+            <text x="210" y="252">per-client token bucket → 429</text>
+            <text x="210" y="284">15s deadline on ctx → 503</text>
+            <text x="210" y="316">record route + status + latency</text>
+            <text x="210" y="352">match "POST /orders" → handlePlaceOrder</text>
+            <text x="210" y="392">saga: create → reserve → notify</text>
+            <text x="210" y="432">FOR UPDATE, INSERT, COMMIT</text>
+          </g>
+        </svg>
+      </div>
+      <p>The request flows <span class="pill go">down</span> the middleware stack into the handler, then the response unwinds back <span class="pill green">up</span> the same stack in reverse. Each middleware is a Russian doll wrapping the next.</p>
+
+      <h2 id="net">1 · <code>net/http</code> accepts the connection</h2>
+      <p>There is no framework. The standard library’s <code>http.Server</code> (configured in <code>cmd/oms/main.go</code>) owns the listening socket. For every accepted connection it runs a goroutine, parses the HTTP request, and calls <code>ServeHTTP</code> on the one handler we gave it — the router returned by <code>httpapi.NewRouter</code>.</p>
+      <pre><code><span class="tok-cm">// cmd/oms/main.go — the server is just stdlib, with explicit timeouts.</span>
+srv := &amp;http.Server{
+    Addr:              cfg.Addr,                <span class="tok-cm">// ":8090"</span>
+    Handler:           httpapi.NewRouter(deps), <span class="tok-cm">// ONE handler: the full chain</span>
+    ReadHeaderTimeout: 5 * time.Second,         <span class="tok-cm">// Slowloris defense</span>
+    ReadTimeout:       10 * time.Second,
+    WriteTimeout:      15 * time.Second,
+    IdleTimeout:       60 * time.Second,
+}</code></pre>
+      <div class="callout"><span class="t">Why this matters</span> Each request already runs on its own goroutine — concurrency is free and implicit. That’s why every layer below must be safe to call from many goroutines at once (the services and the pgx pool are).</div>
+
+      <h2 id="chain">2 · The middleware chain wraps everything</h2>
+      <p>A middleware is just <code>func(http.Handler) http.Handler</code> — a function that takes a handler and returns a bigger one. <code>NewRouter</code> nests them so the request passes through each on the way <em>in</em>, and through each again (in reverse) on the way <em>out</em>.</p>
+      <pre><code><span class="tok-cm">// internal/httpapi/api.go — order is outermost-first.</span>
+mw := []Middleware{recoverPanic(log), requestID}
+<span class="tok-kw">if</span> d.Auth != <span class="tok-kw">nil</span> {
+    mw = <span class="tok-fn">append</span>(mw, authenticate(d.Auth), authorize(log)) <span class="tok-cm">// M1 security</span>
+}
+mw = <span class="tok-fn">append</span>(mw, logging(log))
+<span class="tok-kw">if</span> d.RateLimitPerSec &gt; 0 {
+    mw = <span class="tok-fn">append</span>(mw, rateLimit(...))
+}
+mw = <span class="tok-fn">append</span>(mw, timeout(15*time.Second))
+<span class="tok-kw">return</span> chain(metrics(mux), mw...) <span class="tok-cm">// metrics innermost, mux at the core</span></code></pre>
+      <p>Each one has a single job and a clear failure mode:</p>
+      <table>
+        <tr><th>Middleware</th><th>Job</th><th>Can short-circuit with</th></tr>
+        <tr><td><code>recoverPanic</code></td><td>Outermost. Turns a panic in any inner layer into a clean 500 instead of crashing the process.</td><td><span class="pill red">500</span></td></tr>
+        <tr><td><code>requestID</code></td><td>Assigns (or honors) an <code>X-Request-ID</code> and stores it in the <code>context</code> so every log line for this request correlates.</td><td>—</td></tr>
+        <tr><td><code>authenticate</code></td><td>Verifies the <code>Bearer</code> API key; injects the <code>Principal</code> into context. Public paths skip.</td><td><span class="pill red">401</span></td></tr>
+        <tr><td><code>authorize</code></td><td>Checks the principal’s scope: writes need <code>write</code>, reads need <code>read</code>.</td><td><span class="pill red">403</span></td></tr>
+        <tr><td><code>logging</code></td><td>Times the request and emits one structured access-log line on the way out.</td><td>—</td></tr>
+        <tr><td><code>rateLimit</code></td><td>Per-client token bucket; sheds load when a client exceeds its rate.</td><td><span class="pill amber">429</span></td></tr>
+        <tr><td><code>timeout</code></td><td>Cancels the request <code>context</code> after 15s so slow DB work aborts.</td><td><span class="pill amber">503</span></td></tr>
+        <tr><td><code>metrics</code></td><td>Innermost (so it sees the matched route label); records count + latency in Prometheus.</td><td>—</td></tr>
+      </table>
+      <div class="callout warn"><span class="t">Order is a design decision</span> <code>recoverPanic</code> must be outermost to catch panics from <em>all</em> inner layers. <code>requestID</code> comes before auth so even a 401 is traceable. <code>metrics</code> is innermost so it reads the <em>matched</em> route (<code>POST /orders</code>) rather than the raw path — labels stay low-cardinality.</div>
+
+      <h2 id="mux">3 · The router matches the route</h2>
+      <p>At the core sits Go 1.22+’s <code>http.ServeMux</code>, which now understands methods and path variables natively — no third-party router needed.</p>
+      <pre><code>mux.HandleFunc(<span class="tok-str">"POST /orders"</span>, api.handlePlaceOrder)
+mux.HandleFunc(<span class="tok-str">"GET /orders/{id}"</span>, api.handleGetOrder)
+mux.HandleFunc(<span class="tok-str">"POST /orders/{id}/cancel"</span>, api.handleCancelOrder)</code></pre>
+      <p>The mux matches <code>POST /orders</code> to <code>handlePlaceOrder</code>. A <code>GET /orders</code> would match a different handler; a <code>DELETE /orders</code> would get an automatic <code>405</code>. Path variables (<code>{id}</code>) are read later via <code>r.PathValue("id")</code>.</p>
+
+      <h2 id="handler">4 · The handler: speak HTTP, delegate logic</h2>
+      <p>The handler is deliberately <strong>thin</strong>. Its only jobs are to translate HTTP↔Go and call a service. It contains <em>no business rules</em>.</p>
+      <pre><code><span class="tok-cm">// internal/httpapi/orders.go</span>
+<span class="tok-kw">func</span> (a *API) <span class="tok-fn">handlePlaceOrder</span>(w http.ResponseWriter, r *http.Request) {
+    r.Body = http.MaxBytesReader(w, r.Body, 1&lt;&lt;20) <span class="tok-cm">// cap body at 1 MiB</span>
+    <span class="tok-kw">var</span> req placeOrderRequest
+    dec := json.NewDecoder(r.Body)
+    dec.DisallowUnknownFields()                  <span class="tok-cm">// reject typos/unknown fields</span>
+    <span class="tok-kw">if</span> err := dec.Decode(&amp;req); err != <span class="tok-kw">nil</span> {
+        writeError(w, r, 400, <span class="tok-str">"invalid_json"</span>, <span class="tok-str">"malformed request body"</span>); <span class="tok-kw">return</span>
+    }
+    o, err := a.orders.PlaceOrder(r.Context(), order.PlaceOrderInput{
+        CustomerID: req.CustomerID, Items: req.Items,
+    })
+    <span class="tok-kw">if</span> err != <span class="tok-kw">nil</span> { a.writeDomainError(w, r, err); <span class="tok-kw">return</span> } <span class="tok-cm">// maps domain err → status</span>
+    writeJSON(w, 201, o)
+}</code></pre>
+      <p>Notice <code>a.orders</code> is an <strong>interface</strong> (<code>OrderService</code>), not a concrete type. The handler doesn’t know — or care — whether it’s talking to the real orchestrator or a test fake. That’s what makes handlers unit-testable with no server and no database.</p>
+
+      <h2 id="app">5 · Orchestration: the use-case (a small saga)</h2>
+      <p>For placing an order, <code>a.orders</code> is the <code>app.Ordering</code> orchestrator. Placing an order isn’t one module’s job — it spans three. The orchestration layer is the <em>only</em> place that coordinates them.</p>
+      <pre><code><span class="tok-cm">// internal/app/ordering.go — create → reserve stock → notify, with compensation</span>
+<span class="tok-kw">func</span> (a *Ordering) <span class="tok-fn">PlaceOrder</span>(ctx, in) (*order.Order, error) {
+    o, err := a.orders.PlaceOrder(ctx, in)        <span class="tok-cm">// 1. order module</span>
+    <span class="tok-kw">if</span> err != <span class="tok-kw">nil</span> { <span class="tok-kw">return</span> <span class="tok-kw">nil</span>, err }
+
+    <span class="tok-kw">if</span> err := a.inventory.Reserve(ctx, o.ID, lines); err != <span class="tok-kw">nil</span> {
+        a.orders.FailOrder(ctx, o.ID)             <span class="tok-cm">// compensate: undo the order</span>
+        <span class="tok-kw">return</span> <span class="tok-kw">nil</span>, err
+    }
+    a.enqueueConfirmation(ctx, o)                 <span class="tok-cm">// 3. notification (outbox)</span>
+    <span class="tok-kw">return</span> o, <span class="tok-kw">nil</span>
+}</code></pre>
+      <div class="callout warn"><span class="t">A known tradeoff</span> Today these are three separate DB transactions (a saga with compensation). Because this is a single-database monolith, the production-grade fix is to run create + reserve + enqueue in <em>one</em> transaction — see milestone M3 in the hardening plan, and the <a href="modular-monolith.html#tx">modular-monolith</a> page.</div>
+
+      <h2 id="service">6 · The domain service enforces the rules</h2>
+      <p>Each module’s <code>Service</code> is the application layer for that domain. It validates input and orchestrates its <em>own</em> repository. The pure business invariants live on the entity itself.</p>
+      <pre><code><span class="tok-cm">// internal/order/service.go</span>
+<span class="tok-kw">func</span> (s *Service) <span class="tok-fn">PlaceOrder</span>(ctx, in PlaceOrderInput) (*Order, error) {
+    o, err := New(s.idgen(), in.CustomerID, in.Items, s.now()) <span class="tok-cm">// entity validates itself</span>
+    <span class="tok-kw">if</span> err != <span class="tok-kw">nil</span> { <span class="tok-kw">return</span> <span class="tok-kw">nil</span>, err }       <span class="tok-cm">// never touches the DB on bad input</span>
+    <span class="tok-kw">if</span> err := s.repo.Create(ctx, o); err != <span class="tok-kw">nil</span> {
+        <span class="tok-kw">return</span> <span class="tok-kw">nil</span>, fmt.Errorf(<span class="tok-str">"persist order: %w"</span>, err)
+    }
+    <span class="tok-kw">return</span> o, <span class="tok-kw">nil</span>
+}</code></pre>
+      <p>The <code>order.New</code> constructor is where invariants are guaranteed: at least one item, positive quantities and prices, money computed as integer cents, status initialized to <code>pending</code>. An <code>Order</code> that exists in this system is valid <em>by construction</em>. The clock (<code>now</code>) and id generator (<code>idgen</code>) are injected, so the service is fully testable without real time or randomness.</p>
+
+      <h2 id="repo">7 · The repository talks to Postgres</h2>
+      <p><code>s.repo</code> is an interface defined <em>inside the order package</em> (the consumer), and satisfied by <code>order/postgresrepo</code>. This keeps the domain free of any <code>pgx</code> import.</p>
+      <pre><code><span class="tok-cm">// internal/order/postgresrepo/repo.go — parameterized SQL, ctx-first.</span>
+<span class="tok-kw">func</span> (r *Repo) <span class="tok-fn">Create</span>(ctx context.Context, o *order.Order) error {
+    items, _ := json.Marshal(o.Items)
+    <span class="tok-kw">const</span> q = `INSERT INTO orders (id, customer_id, status, total_cents, items, created_at, updated_at)
+               VALUES ($1,$2,$3,$4,$5,$6,$7)`
+    _, err := r.pool.Exec(ctx, q, o.ID, o.CustomerID, ...)
+    <span class="tok-kw">return</span> err
+}</code></pre>
+      <ul>
+        <li><strong>ctx is first</strong> on every method — the request’s deadline/cancellation reaches all the way to the DB driver, so a timed-out request aborts its query.</li>
+        <li><strong>Parameterized</strong> (<code>$1, $2…</code>) — never string-concatenated, so SQL injection is impossible.</li>
+        <li><strong>Pooled</strong> — <code>r.pool</code> is a <code>pgxpool.Pool</code> (built in <code>internal/platform/postgres</code>) that hands out warm connections instead of dialing per query.</li>
+      </ul>
+
+      <h2 id="back">8 · The way back up</h2>
+      <ol class="steps">
+        <li><h4>Postgres returns, the repo returns the entity</h4>The <code>Create</code> commits; <code>nil</code> error flows back to the service, then the orchestrator, then the handler.</li>
+        <li><h4>The handler serializes the response</h4><code>writeJSON(w, 201, o)</code> sets <code>Content-Type: application/json</code>, writes <code>201 Created</code>, and streams the order as JSON.</li>
+        <li><h4>The response unwinds back through the middleware</h4><code>metrics</code> records <code>{route="POST /orders", status="201"}</code> and the latency; <code>logging</code> emits the structured access line; <code>recoverPanic</code>’s deferred guard sees no panic and does nothing.</li>
+        <li><h4>net/http writes it to the socket</h4>The goroutine finishes; the connection is kept alive (up to <code>IdleTimeout</code>) for the next request.</li>
+      </ol>
+
+      <h2 id="context">The thread that runs through it all: <code>context.Context</code></h2>
+      <p>One value travels the entire path and ties it together: the request’s <code>context</code>. It is created by <code>net/http</code>, enriched by <code>requestID</code> (adds the request id) and <code>authenticate</code> (adds the principal), given a deadline by <code>timeout</code>, and passed as the first argument to every service and repository call down to the <code>pgx</code> query.</p>
+      <div class="diagram">
+        <svg viewBox="0 0 720 90" xmlns="http://www.w3.org/2000/svg" font-family="ui-monospace, monospace" font-size="12">
+          <defs><marker id="c" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#007d9c"/></marker></defs>
+          <line x1="20" y1="45" x2="700" y2="45" stroke="#007d9c" stroke-width="2" marker-end="url(#c)"/>
+          <g font-size="11" fill="#1a2027">
+            <rect x="20" y="30" width="92" height="30" rx="6" fill="#eafaff" stroke="#00add8"/><text x="66" y="49" text-anchor="middle">net/http</text>
+            <rect x="150" y="30" width="100" height="30" rx="6" fill="#eafaff" stroke="#00add8"/><text x="200" y="49" text-anchor="middle">+ requestID</text>
+            <rect x="285" y="30" width="100" height="30" rx="6" fill="#eafaff" stroke="#00add8"/><text x="335" y="49" text-anchor="middle">+ principal</text>
+            <rect x="420" y="30" width="100" height="30" rx="6" fill="#eafaff" stroke="#00add8"/><text x="470" y="49" text-anchor="middle">+ deadline</text>
+            <rect x="556" y="30" width="120" height="30" rx="6" fill="#eafaff" stroke="#00add8"/><text x="616" y="49" text-anchor="middle">pgx query</text>
+          </g>
+          <text x="360" y="18" text-anchor="middle" fill="#5b6770">context.Context — carries cancellation, deadline, request-scoped values</text>
+        </svg>
+      </div>
+      <p>If the client disconnects or the 15s timeout fires, that context is cancelled, and the cancellation propagates instantly down to Postgres — the query is aborted instead of wasting work. This single mechanism is how Go services stay responsive under load.</p>
+
+      <div class="footer">
+        <span>← <a href="index.html">Overview</a></span>
+        <span>Next: <a href="layers.html">The layers →</a></span>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

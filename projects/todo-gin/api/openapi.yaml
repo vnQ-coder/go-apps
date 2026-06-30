@@ -1,0 +1,166 @@
+# Todo API — the API CONTRACT (OpenAPI 3.0).
+#
+# This file describes every endpoint, its inputs, and its outputs in a standard,
+# language-agnostic format. It is the single source of truth other teams (and
+# front-end devs) use to call this service WITHOUT reading the Go code.
+#
+# Paste it into https://editor.swagger.io for a live, clickable API explorer,
+# or generate a typed client with `oapi-codegen` / `openapi-generator`.
+openapi: 3.0.3
+info:
+  title: Todo API
+  version: 1.0.0
+  description: A simple, production-shaped task service backed by MongoDB.
+servers:
+  - url: http://localhost:8081
+    description: Local development
+
+paths:
+  /v1/todos:
+    post:
+      summary: Create a todo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateTodoRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Todo" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    get:
+      summary: List todos (filterable, paginated)
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/Status" } }
+        - { name: priority, in: query, schema: { $ref: "#/components/schemas/Priority" } }
+        - { name: limit, in: query, schema: { type: integer, default: 20, maximum: 100 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200":
+          description: A page of todos
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  todos: { type: array, items: { $ref: "#/components/schemas/Todo" } }
+                  limit: { type: integer }
+                  offset: { type: integer }
+
+  /v1/todos/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Get one todo
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Todo" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      summary: Partially update a todo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateTodoRequest" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Todo" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      summary: Delete a todo
+      responses:
+        "204": { description: Deleted (no content) }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/todos/{id}/complete:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Mark a todo as done
+      responses:
+        "200":
+          description: Completed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Todo" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /healthz:
+    get:
+      summary: Liveness probe
+      responses: { "200": { description: Alive } }
+  /readyz:
+    get:
+      summary: Readiness probe (pings MongoDB)
+      responses:
+        "200": { description: Ready }
+        "503": { description: Not ready }
+
+components:
+  schemas:
+    Status:
+      type: string
+      enum: [pending, in_progress, done]
+    Priority:
+      type: string
+      enum: [low, medium, high]
+    Todo:
+      type: object
+      properties:
+        id: { type: string }
+        title: { type: string }
+        description: { type: string }
+        status: { $ref: "#/components/schemas/Status" }
+        priority: { $ref: "#/components/schemas/Priority" }
+        tags: { type: array, items: { type: string } }
+        due_date: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    CreateTodoRequest:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, maxLength: 200 }
+        description: { type: string }
+        priority: { $ref: "#/components/schemas/Priority" }
+        tags: { type: array, items: { type: string } }
+        due_date: { type: string, format: date-time, nullable: true }
+    UpdateTodoRequest:
+      description: Only the fields you include are changed (PATCH semantics).
+      type: object
+      properties:
+        title: { type: string, maxLength: 200 }
+        description: { type: string }
+        priority: { $ref: "#/components/schemas/Priority" }
+        tags: { type: array, items: { type: string } }
+        due_date: { type: string, format: date-time, nullable: true }
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: validation }
+            message: { type: string }
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Todo not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

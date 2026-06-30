@@ -1,0 +1,14 @@
+{
+  "name": "@oms/api",
+  "version": "0.0.1",
+  "private": true,
+  "description": "OMS Go API — order/inventory/payment/notification service",
+  "scripts": {
+    "dev": "make run",
+    "build": "make build",
+    "test": "make test",
+    "lint": "make vet",
+    "typecheck": "go build ./...",
+    "clean": "make clean"
+  }
+}

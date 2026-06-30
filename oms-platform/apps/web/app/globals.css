@@ -1,0 +1,112 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --font-heading: var(--font-sans);
+
+  /* Shopify-admin custom tokens */
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-topbar: var(--topbar);
+  --color-topbar-foreground: var(--topbar-foreground);
+  --color-topbar-muted: var(--topbar-muted);
+  --color-topbar-surface: var(--topbar-surface);
+
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+}
+
+/*
+  Palette derived from the modern Shopify admin (2023+ redesign):
+  near-black top bar, warm light-gray canvas, white surfaces, ink #303030,
+  Shopify green as the brand accent, and a blue focus ring.
+*/
+:root {
+  --background: #f1f1f1; /* app canvas */
+  --foreground: #303030; /* ink */
+  --card: #ffffff;
+  --card-foreground: #303030;
+  --popover: #ffffff;
+  --popover-foreground: #303030;
+  --primary: #303030; /* dark primary button */
+  --primary-foreground: #ffffff;
+  --secondary: #ffffff; /* bordered secondary button */
+  --secondary-foreground: #303030;
+  --muted: #f6f6f7;
+  --muted-foreground: #616161;
+  --accent: #f1f1f1; /* hover surfaces */
+  --accent-foreground: #303030;
+  --destructive: #8a1c00; /* critical */
+  --border: #e1e1e1;
+  --input: #d4d4d4;
+  --ring: #005bd3; /* blue focus ring */
+  --radius: 0.75rem;
+
+  --brand: #008060; /* Shopify green */
+  --brand-foreground: #ffffff;
+  --topbar: #1a1a1a;
+  --topbar-foreground: #f3f3f3;
+  --topbar-muted: #b0b0b0;
+  --topbar-surface: #303030; /* search field on the dark bar */
+
+  --sidebar: #fbfbfb;
+  --sidebar-foreground: #303030;
+  --sidebar-primary: #303030;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #f1f1f1; /* active/hover nav */
+  --sidebar-accent-foreground: #1a1a1a;
+  --sidebar-border: #e1e1e1;
+  --sidebar-ring: #005bd3;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  html {
+    @apply font-sans;
+  }
+  h1 {
+    letter-spacing: -0.01em;
+  }
+}

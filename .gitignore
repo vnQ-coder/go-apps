@@ -1,0 +1,39 @@
+# ===== Secrets (never commit real env files; .env.example is fine) =====
+.env
+.env.local
+*.env
+!.env.example
+
+# ===== Node / Next.js (oms-platform/apps/web) =====
+node_modules/
+.next/
+.turbo/
+out/
+dist/
+build/
+*.tsbuildinfo
+.pnpm-store/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ===== Go =====
+# Compiled binaries / build output
+bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+# Go workspace sum (keep go.work, ignore the local sum)
+go.work.sum
+
+# ===== OS / editor =====
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
